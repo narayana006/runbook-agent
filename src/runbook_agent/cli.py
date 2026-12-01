@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import os
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -15,6 +16,7 @@ from .classifier import READ_ONLY, classify, classify_step
 from .executor import AuditLog, Executor, Outcome
 from .parser import ParamError, Runbook, Step, check_value, parse_file
 from .rules import ConfigError, load_rules
+from .http_transport import make_http_server
 from .server import RunbookServer
 
 DEFAULT_LOG = "runbook-audit.jsonl"
@@ -171,8 +173,23 @@ def cmd_serve(args) -> int:
     server = RunbookServer(directory, execute=args.execute, store=ApprovalStore(args.state_dir),
                            audit=AuditLog(log), timeout=args.timeout, rules=rules)
     mode = "execute" if args.execute else "dry-run"
-    print(f"runbook-agent MCP server on stdio: {directory} ({mode} mode)", file=sys.stderr)
-    server.serve()
+    if args.http is None:
+        print(f"runbook-agent MCP server on stdio: {directory} ({mode} mode)", file=sys.stderr)
+        server.serve()
+        return 0
+    token = args.token or os.environ.get("RUNBOOK_AGENT_TOKEN")
+    if args.host not in ("127.0.0.1", "localhost", "::1") and not token:
+        raise SystemExit("runbook-agent: binding to a non-loopback --host requires --token (or RUNBOOK_AGENT_TOKEN)")
+    httpd = make_http_server(server, args.host, args.http, token)
+    port = httpd.server_address[1]
+    print(f"runbook-agent MCP server on http://{args.host}:{port}/mcp: {directory} ({mode} mode)"
+          f"{', bearer token required' if token else ''}", file=sys.stderr)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()
     return 0
 
 
@@ -211,13 +228,17 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--param", action="append", metavar="NAME=VALUE", help=PARAM_HELP)
     sp.set_defaults(func=cmd_approve)
 
-    sp = sub.add_parser("serve", help="serve a directory of runbooks as an MCP server over stdio")
+    sp = sub.add_parser("serve", help="serve a directory of runbooks as an MCP server (stdio, or HTTP with --http)")
     sp.add_argument("directory")
     sp.add_argument("--execute", action="store_true", help="allow run_step to execute (default is dry-run)")
     sp.add_argument("--log", help=f"audit log path (default with --execute: {DEFAULT_LOG})")
     sp.add_argument("--state-dir", default=DEFAULT_STATE)
     sp.add_argument("--timeout", type=float, default=30.0)
     sp.add_argument("--rules", metavar="FILE", help=RULES_HELP)
+    sp.add_argument("--http", type=int, nargs="?", const=8765, metavar="PORT",
+                    help="serve over HTTP (POST /mcp) instead of stdio; default port 8765")
+    sp.add_argument("--host", default="127.0.0.1", help="address for --http (default 127.0.0.1)")
+    sp.add_argument("--token", help="require this bearer token for --http (or set RUNBOOK_AGENT_TOKEN)")
     sp.set_defaults(func=cmd_serve)
     return p
 

@@ -2,7 +2,7 @@
 
 Turn Markdown runbooks into executable steps: read-only diagnostics run automatically, anything that changes state waits for a human to approve that exact step. Works as a command-line tool and as an MCP server.
 
-**Status: first working version (0.1.0).** Parsing, command classification, dry-run, approval-gated execution, the audit log, redaction of secrets in captured output, a stdio MCP server and user-defined allowlist rules (`--rules FILE`) and runbook parameters (`--param NAME=VALUE`) all work today. See [Limitations](#limitations) for what does not.
+**Status: first working version (0.1.0).** Parsing, command classification, dry-run, approval-gated execution, the audit log, redaction of secrets in captured output, a stdio and HTTP MCP server and user-defined allowlist rules (`--rules FILE`) and runbook parameters (`--param NAME=VALUE`) all work today. See [Limitations](#limitations) for what does not.
 
 ## Safety model
 
@@ -173,7 +173,7 @@ Result: dry-run. 0 command(s) executed, 1 step(s) need approval.
 | `runbook-agent run FILE` | Dry-run. Add `--execute` to run read-only steps and stop at the first unapproved change. |
 | `runbook-agent run FILE --execute --approve N` | Also run mutating step `N`. Repeat `--approve` for more steps. `--interactive` prompts on the terminal instead and requires typing `yes`. |
 | `runbook-agent approve FILE N` | Record a one-time approval of step `N` for the MCP server (prompts for `yes`; `--yes` skips the prompt). |
-| `runbook-agent serve DIR [--execute]` | Serve the `*.md` runbooks in `DIR` as an MCP server over stdio. |
+| `runbook-agent serve DIR [--execute]` | Serve the `*.md` runbooks in `DIR` as an MCP server over stdio. Add `--http [PORT]` to serve over HTTP instead. |
 
 `parse`, `run` and `approve` also take `--param NAME=VALUE` to fill in [runbook parameters](#parameters). `parse`, `run` and `serve` also take `--rules FILE` to load [extra allowlist rules](#custom-allowlist-rules).
 
@@ -289,7 +289,21 @@ This step changes state and has not been approved. Ask a human to run: runbook-a
 
 After a person runs `runbook-agent approve ...` in the same working directory as the server (or with the same `--state-dir`), the next `run_step` call for that step executes once and the approval is consumed.
 
-To register it with an MCP client, point the client at the command `runbook-agent` with arguments `serve /path/to/runbooks`.
+### HTTP transport
+
+```console
+$ runbook-agent serve ./runbooks --http 8791
+runbook-agent MCP server on http://127.0.0.1:8791/mcp: ./runbooks (dry-run mode)
+$ curl -s -X POST localhost:8791/mcp -H 'Content-Type: application/json' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+- One JSON-RPC message per `POST /mcp`, one JSON reply (notifications get `202`). Batches, SSE streaming and `GET` are not supported.
+- Binds to `127.0.0.1` by default (`--http` alone uses port 8765). Requests with a non-local `Origin` header get `403`.
+- `--token SECRET` (or `RUNBOOK_AGENT_TOKEN`) requires `Authorization: Bearer SECRET`. Binding to any other `--host` is refused without a token. There is no TLS: put it behind a reverse proxy if it leaves the machine.
+- Commands run one at a time, the same as over stdio. Approvals work identically (`runbook-agent approve` with the same `--state-dir`).
+
+To register a stdio server with an MCP client, point the client at the command `runbook-agent` with arguments `serve /path/to/runbooks`.
 
 ## Features
 
@@ -301,7 +315,7 @@ To register it with an MCP client, point the client at the command `runbook-agen
 - [x] User-defined allowlist rules from a JSON config file (`--rules`)
 - [x] Redaction of secrets in captured output (pattern based, always on)
 - [x] Variables and parameters passed into runbook steps (`{{name}}` placeholders, `--param`)
-- [ ] HTTP transport for the MCP server
+- [x] HTTP transport for the MCP server (`serve --http`, JSON replies, no streaming)
 
 ## Limitations
 
@@ -314,7 +328,7 @@ To register it with an MCP client, point the client at the command `runbook-agen
 - Following commands (`tail -f`, `kubectl logs -f`, `ping` without `-c`) are stopped by the per-command timeout rather than detected up front.
 - The approval store is a file. It stops an agent that only talks to the MCP server; it is not a security boundary against a process that already has shell access to the same machine.
 - `run` executes steps strictly in order with no branching; "if X then do Y" prose is not interpreted.
-- The MCP server implements `initialize`, `ping`, `tools/list` and `tools/call` only, and has been tested with scripted JSON-RPC messages rather than against a specific client.
+- The MCP server implements `initialize`, `ping`, `tools/list` and `tools/call` only, and has been tested with scripted JSON-RPC messages (stdio and HTTP) rather than against a specific client.
 
 ## Development
 
